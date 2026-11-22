@@ -71,8 +71,9 @@ It never modifies the original `.rhs` or your existing profiles (adding the same
 creates `<SkinName> 2`). It makes no network connections and only writes inside the CapoRhythia
 folder; `..` components in skin paths are dropped, so a crafted skin can't write elsewhere.
 
-External commands it uses: `unzip`, `zenity` / `kdialog`, `xdg-user-dir`, `pgrep` (is the game
-running?) and `notify-send` (only if no dialog tool is installed). They are started with
+External commands it uses: `unzip`, `zenity` / `kdialog`, `xdg-user-dir` and `notify-send`
+(only if no dialog tool is installed). Whether the game is running is checked by reading
+process names from `/proc`. They are started with
 `fork`/`execvp`, never through a shell string.
 
 ## Build from source
@@ -87,11 +88,11 @@ g++ -O2 -static -s -o rhythia-skins-converter rhythia-skins-converter.cpp
 
 The build is reproducible: with the same toolchain you get a byte-identical binary.
 Release binaries are built by [GitHub Actions](.github/workflows/build.yml) on GitHub's
-servers from the released source, with the sha256 attached. The v1.4.0 binary served on the website was built with
+servers from the released source, with the sha256 attached. The v1.4.1 binary served on the website was built with
 GCC 13.3 on Ubuntu 24.04:
 
 ```
-283164657a23915ae62806282d04137bdb787283f38bba6f126356d213d39adf  rhythia-skins-converter
+fc7736bd059ca2ce7dd060e94755687a30c67ca10da924c06cc0ba9d3774362b  rhythia-skins-converter
 ```
 
 ## Uninstall

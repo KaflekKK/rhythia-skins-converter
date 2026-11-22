@@ -25,7 +25,7 @@
 #include <algorithm>
 #include <cstdint>
 
-static const char* VERSION = "1.4.0";
+static const char* VERSION = "1.4.1";
 static const char* APP = "Rhythia Skins Converter";
 
 // --------------------------------------------------------------------------- //
@@ -250,12 +250,6 @@ static std::vector<std::pair<std::string,std::string>> json_members(const std::s
     }
     return out;
 }
-// Returns the raw value of a key in an object (or "" if missing).
-static std::string json_get(const std::string& objText, const std::string& key) {
-    for (auto& kv : json_members(objText)) if (kv.first == key) return kv.second;
-    return "";
-}
-
 // --------------------------------------------------------------------------- //
 //  Conversion logic
 // --------------------------------------------------------------------------- //
@@ -268,40 +262,62 @@ static bool is_windows_path(const std::string& v) {
 
 static std::map<std::string,std::string> default_subdirs() {
     return {
-        {"borderskin","borders"},{"cursorskin","cursors"},{"cursortrailskin","cursors"},
-        {"colorset","colorsets"},{"noteskin","notes"},{"hitsound","sounds"},
-        {"misssound","sounds"},{"failsound","sounds"},{"retrysound","sounds"},
-        {"interfacefont","fonts"},
+        {"borderskin","skins/borders"},{"cursorskin","skins/cursors"},{"cursortrailskin","skins/cursors"},
+        {"colorset","skins/colorsets"},{"noteskin","skins/notes"},{"hitsound","skins/sounds"},
+        {"misssound","skins/sounds"},{"failsound","skins/sounds"},{"retrysound","skins/sounds"},
+        {"interfacefont","skins/fonts"},{"backgroundimages","backgrounds/images"},
     };
 }
-// Path relative to skins/, e.g. "borders/file.png". Drops "." and ".." components,
-// so a crafted skin can't write outside the skins folder.
-static std::string target_relpath(const std::string& key, const std::string& winPath) {
+
+static std::vector<std::string> split_path(const std::string& p) {
     std::vector<std::string> parts; std::string cur;
-    for (char c : winPath) {
-        if (c=='\\'||c=='/') { if(!cur.empty()&&cur!="."){parts.push_back(cur);} cur.clear(); }
+    for (char c : p) {
+        if (c=='\\'||c=='/') { if(!cur.empty()&&cur!="."&&cur!="..") parts.push_back(cur); cur.clear(); }
         else cur += c;
     }
-    if (!cur.empty() && cur!=".") parts.push_back(cur);
-    std::vector<std::string> low; for (auto& p:parts) low.push_back(lower(p));
+    if (!cur.empty() && cur!="." && cur!="..") parts.push_back(cur);
+    return parts;
+}
+
+// Where a file from the skin goes, relative to the CapoRhythia folder, e.g.
+// "skins/borders/file.png" or "backgrounds/images/bg.png". The original path is
+// mirrored below its CapoRhythia folder, but only into skins/ or backgrounds/.
+// "." and ".." components are dropped, so a crafted skin can't write anywhere else
+// (not even over rhythia.db or a profile). Returns "" if there's no usable file name.
+static std::string target_rel(const std::string& key, const std::string& foreignPath) {
+    std::vector<std::string> parts = split_path(foreignPath);
+    if (parts.empty()) return "";
+    std::vector<std::string> low; for (auto& x : parts) low.push_back(lower(x));
+    auto join_from = [&](size_t from) {
+        std::string r;
+        for (size_t k = from; k < parts.size(); ++k) { if (!r.empty()) r += "/"; r += parts[k]; }
+        return r;
+    };
+    // .../CapoRhythia/skins/... or .../CapoRhythia/backgrounds/...
     for (size_t j = low.size(); j-- > 0; ) {
-        if (low[j]=="skins") {
-            std::string rel;
-            for (size_t k=j+1; k<parts.size(); ++k){ if(parts[k]==".."){continue;} if(!rel.empty())rel+="/"; rel+=parts[k]; }
-            if (!rel.empty()) return rel;
+        if (low[j] == "caporhythia") {
+            if (j + 2 < parts.size() && (low[j+1] == "skins" || low[j+1] == "backgrounds"))
+                return low[j+1] + "/" + join_from(j + 2);
             break;
         }
     }
+    // no CapoRhythia folder in the path, but a skins folder
+    for (size_t j = low.size(); j-- > 0; )
+        if (low[j] == "skins" && j + 1 < parts.size()) return "skins/" + join_from(j + 1);
+    // fallback: known folder for this setting + file name
     auto subs = default_subdirs();
     auto it = subs.find(lower(key));
-    std::string sub = it != subs.end() ? it->second : lower(key);
-    return sub + "/" + (parts.empty()? winPath : parts.back());
+    return (it != subs.end() ? it->second : "skins/" + lower(key)) + "/" + parts.back();
 }
-// Finds the file inside the skin package that belongs to a setting.
-static std::string find_in_zip(const std::vector<std::string>& names,
-                               const std::string& key, const std::string& winPath) {
-    std::string base = lower(win_basename(winPath));
+
+// Finds the file inside the skin package that belongs to a setting. `hint` is a
+// folder to try first (e.g. "backgrounds/0/" for the first background image).
+static std::string find_in_zip(const std::vector<std::string>& names, const std::string& key,
+                               const std::string& foreignPath, const std::string& hint) {
+    std::string base = lower(win_basename(foreignPath));
     std::string folder = lower(key);                 // BorderSkin -> borderskin
+    if (!hint.empty())
+        for (auto& n : names) if (lower(n) == lower(hint) + base) return n;
     for (auto& n : names) if (lower(n) == folder + "/" + base) return n;
     for (auto& n : names) if (lower(basename_of(n)) == base) return n;
     std::string found; int cnt = 0;
@@ -317,6 +333,85 @@ struct Plan {
     std::vector<std::pair<std::string,std::string>> merge;  // key -> final raw value
 };
 
+// Splits a JSON array [a,b,...] into raw items.
+static std::vector<std::string> json_items(const std::string& text) {
+    std::vector<std::string> out;
+    size_t i = text.find('[');
+    if (i == std::string::npos) return out;
+    ++i;
+    while (i < text.size()) {
+        while (i < text.size() && isspace((unsigned char)text[i])) ++i;
+        if (i >= text.size() || text[i] == ']') break;
+        size_t vs = i; int depth = 0; bool inStr = false;
+        while (i < text.size()) {
+            char c = text[i];
+            if (inStr) { if (c=='\\') ++i; else if (c=='"') inStr=false; }
+            else {
+                if (c=='"') inStr=true;
+                else if (c=='{'||c=='[') ++depth;
+                else if (c=='}'||c==']') { if (depth==0) break; --depth; }
+                else if (c==',' && depth==0) break;
+            }
+            ++i;
+        }
+        size_t ve = i;
+        while (ve > vs && isspace((unsigned char)text[ve-1])) --ve;
+        out.push_back(text.substr(vs, ve - vs));
+        if (i < text.size() && text[i] == ',') ++i;
+    }
+    return out;
+}
+
+// Rewrites every foreign file path inside a raw JSON value - plain strings as well as
+// strings nested in arrays/objects (e.g. BackgroundImages: [{"Path":"C:\\..."}]).
+// Returns false if a referenced file is missing from the skin.
+static bool rewrite_paths(Plan& p, const std::vector<std::string>& names, const std::string& key,
+                          const std::string& label, const std::string& hint, std::string& raw) {
+    if (raw.empty()) return true;
+    if (raw[0] == '"') {
+        std::string val = json_decode_string(raw);
+        // a Windows path, or a path from someone else's Linux (file doesn't exist here)
+        bool foreign = is_windows_path(val) || (!val.empty() && val[0] == '/' && !is_file(val));
+        if (!foreign) return true;
+        std::string member = find_in_zip(names, key, val, hint);
+        std::string rel = target_rel(key, val);
+        if (member.empty() || rel.empty()) {
+            p.warnings.push_back(key + ": file '" + win_basename(val) +
+                                 "' is missing from the skin - this setting is skipped");
+            return false;
+        }
+        std::string dest = p.dataDir + "/" + rel;
+        p.copies.push_back({label, member, dest});
+        raw = json_encode_string(dest);
+        return true;
+    }
+    if (raw[0] == '{') {
+        auto members = json_members(raw);
+        std::string out = "{";
+        for (size_t i = 0; i < members.size(); ++i) {
+            if (!rewrite_paths(p, names, key, label, hint, members[i].second)) return false;
+            if (i) out += ",";
+            out += json_encode_string(members[i].first) + ":" + members[i].second;
+        }
+        raw = out + "}";
+        return true;
+    }
+    if (raw[0] == '[') {
+        auto items = json_items(raw);
+        std::string out = "[";
+        for (size_t i = 0; i < items.size(); ++i) {
+            // backgrounds are packed as backgrounds/<index>/<file>
+            std::string h = lower(key) == "backgroundimages" ? "backgrounds/" + std::to_string(i) + "/" : hint;
+            if (!rewrite_paths(p, names, key, label + "[" + std::to_string(i) + "]", h, items[i])) return false;
+            if (i) out += ",";
+            out += items[i];
+        }
+        raw = out + "]";
+        return true;
+    }
+    return true;                                         // numbers, true/false, null
+}
+
 static void build_plan(Plan& p) {
     p.skinsDir = p.dataDir + "/skins";
     std::vector<std::string> names = zip_list(p.skinPath);
@@ -325,27 +420,13 @@ static void build_plan(Plan& p) {
     std::string skinCfg = zip_read(p.skinPath, "config");
 
     for (auto& kv : json_members(skinCfg)) {
-        const std::string& key = kv.first;
-        const std::string& raw = kv.second;              // np. {"Value":"C:\\..."}
-        std::string valRaw = raw.empty() ? "" : json_get(raw, "Value");
-        if (!valRaw.empty() && valRaw[0]=='"') {
-            std::string val = json_decode_string(valRaw);
-            // a Windows path, or a path from someone else's Linux (file doesn't exist here)
-            bool foreign = is_windows_path(val) || (!val.empty() && val[0] == '/' && !is_file(val));
-            if (foreign) {
-                std::string member = find_in_zip(names, key, val);
-                if (member.empty()) {
-                    p.warnings.push_back(key + ": file '" + win_basename(val) +
-                                         "' is missing from the skin - this setting is skipped");
-                    continue;                            // skip it (not merged)
-                }
-                std::string dest = p.skinsDir + "/" + target_relpath(key, val);
-                p.copies.push_back({key, member, dest});
-                p.merge.push_back({key, "{\"Value\":" + json_encode_string(dest) + "}"});
-                continue;
-            }
+        std::string raw = kv.second;                     // e.g. {"Value":"C:\\..."}
+        size_t before = p.copies.size();
+        if (!rewrite_paths(p, names, kv.first, kv.first, "", raw)) {
+            p.copies.resize(before);                     // skip the whole setting
+            continue;
         }
-        p.merge.push_back({key, raw});                   // unchanged
+        p.merge.push_back({kv.first, raw});
     }
 }
 
@@ -488,27 +569,26 @@ static std::string find_data_dir() {
     return f[0].path;
 }
 
+// Is the game running? Looks only at process names (/proc/<pid>/comm), not whole
+// command lines, so an editor or shell with "rhythia" in its arguments doesn't count.
 static bool game_running() {
-    std::string out;
-    run({"pgrep","-fi","rhythia"}, &out);
-    // skip our own process
+    DIR* d = opendir("/proc");
+    if (!d) return false;
     pid_t me = getpid();
-    size_t i=0; bool any=false;
-    while (i<out.size()) {
-        size_t e=out.find('\n',i); if(e==std::string::npos)e=out.size();
-        std::string line=out.substr(i,e-i); i=e+1;
-        if(line.empty())continue;
-        long pid=strtol(line.c_str(),nullptr,10);
-        if(pid==me)continue;
-        std::string cmd;
-        FILE* c=fopen(("/proc/"+std::to_string(pid)+"/cmdline").c_str(),"rb");
-        if(c){ char b[512]; size_t n=fread(b,1,sizeof b,c); fclose(c); for(size_t k=0;k<n;++k) cmd+= b[k]?b[k]:' '; }
-        std::string lc = lower(cmd);
-        if (lc.find("skins-converter")!=std::string::npos || lc.find("rhyport")!=std::string::npos ||
-            starts_with(lc,"rsc ") || lc.find("/rsc ")!=std::string::npos) continue;
-        any=true;
+    bool found = false;
+    struct dirent* e;
+    while (!found && (e = readdir(d))) {
+        if (!isdigit((unsigned char)e->d_name[0])) continue;
+        if (atol(e->d_name) == (long)me) continue;
+        FILE* f = fopen((std::string("/proc/") + e->d_name + "/comm").c_str(), "rb");
+        if (!f) continue;
+        char buf[64]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f);
+        std::string comm = lower(std::string(buf, n));
+        if (comm.find("rhythia") != std::string::npos && !starts_with(comm, "rhythia-skins"))
+            found = true;                                // e.g. "rhythia", "rhythia.x86_64"
     }
-    return any;
+    closedir(d);
+    return found;
 }
 
 // --------------------------------------------------------------------------- //
