@@ -86,8 +86,8 @@ g++ -O2 -static -s -o rhythia-skins-converter rhythia-skins-converter.cpp
 ```
 
 The build is reproducible: with the same toolchain you get a byte-identical binary.
-Release binaries are built by [GitHub Actions](.github/workflows/build.yml) from the tagged
-source, with the sha256 attached. The v1.4.0 binary served on the website was built with
+Release binaries are built by [GitHub Actions](.github/workflows/build.yml) on GitHub's
+servers from the released source, with the sha256 attached. The v1.4.0 binary served on the website was built with
 GCC 13.3 on Ubuntu 24.04:
 
 ```

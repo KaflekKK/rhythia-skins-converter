@@ -1,13 +1,15 @@
 # Builds the static binary on GitHub's servers, so anyone can check that the
-# release binary comes from this exact source. Push a tag like v1.4.0 to make a release.
+# release binary comes from this exact source. Publish a release (e.g. v1.4.0) on
+# GitHub and the binary + sha256 get attached to it automatically.
 name: build
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -33,12 +35,11 @@ jobs:
             rhythia-skins-converter
             rhythia-skins-converter.sha256
 
-      - name: Create release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach to release
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            rhythia-skins-converter rhythia-skins-converter.sha256 \
-            --title "Rhythia Skins Converter $GITHUB_REF_NAME" \
-            --notes "Static x86_64 Linux build, made by GitHub Actions from this tag. sha256 is in rhythia-skins-converter.sha256."
+          gh release upload "$TAG" rhythia-skins-converter rhythia-skins-converter.sha256 \
+            --clobber --repo "$GITHUB_REPOSITORY"
